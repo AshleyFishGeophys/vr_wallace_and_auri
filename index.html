@@ -1,123 +1,989 @@
-// --- REAL AUDIO + FALLBACK SYNTHESIS ENGINE ---
-const SOUND_BANKS = {
-  wallacePet: [
-    'audio/wallace_pet_1.mp3',
-    'audio/wallace_pet_2.mp3',
-    'audio/wallace_pet_3.mp3'
-  ],
-  auriPet: [
-    'audio/auri_pet_1.mp3',
-    'audio/auri_pet_2.mp3',
-    'audio/auri_pet_3.mp3'
-  ],
-  auriBark: [
-    'audio/auri_bark_1.mp3',
-    'audio/auri_bark_2.mp3',
-    'audio/auri_bark_3.mp3'
-  ]
-};
-
-const loadedBuffers = { wallacePet: [], auriPet: [], auriBark: [] };
-let audioCtx = null;
-let lastIndex = { wallacePet: -1, auriPet: -1, auriBark: -1 };
-
-function initAudio() {
-  if (!audioCtx) {
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    preloadAudioBanks();
-  }
-  if (audioCtx.state === 'suspended') audioCtx.resume();
-}
-
-// Attempt to load your real video sound bites from ./audio/
-async function preloadAudioBanks() {
-  for (const [bank, paths] of Object.entries(SOUND_BANKS)) {
-    for (const path of paths) {
-      try {
-        const res = await fetch(path);
-        if (!res.ok) continue;
-        const arrayBuf = await res.arrayBuffer();
-        const audioBuf = await audioCtx.decodeAudioData(arrayBuf);
-        loadedBuffers[bank].push(audioBuf);
-      } catch (e) {
-        // File not added yet; fallback synth will handle this slot
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Wallace & Auri — Colorado Meadow VR</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #7ec8f2; font-family: system-ui, -apple-system, sans-serif;
+      touch-action: none;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #ui-bar {
+      position: fixed; top: 12px; left: 12px; z-index: 20;
+      display: flex; flex-wrap: wrap; gap: 6px; max-width: 340px;
+      pointer-events: auto;
+    }
+    button.action-btn {
+      background: rgba(255, 255, 255, 0.92); color: #1e293b;
+      border: 1px solid rgba(0,0,0,0.15); border-radius: 8px;
+      padding: 8px 11px; font-size: 13px; font-weight: 600;
+      cursor: pointer; box-shadow: 0 2px 6px rgba(0,0,0,0.18);
+      transition: transform 0.1s ease;
+    }
+    button.action-btn:active { transform: scale(0.95); }
+    #hint {
+      position: fixed; bottom: 64px; left: 50%; transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.72); color: #fff;
+      padding: 6px 14px; border-radius: 20px; font-size: 12px;
+      pointer-events: none; white-space: nowrap; z-index: 15;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.168.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.168.0/examples/jsm/"
       }
     }
-  }
-}
+  </script>
+</head>
+<body>
+  <div id="ui-bar">
+    <button class="action-btn" id="btn-pet-wallace">🧡 Pet Wallace</button>
+    <button class="action-btn" id="btn-pet-auri">🤍 Pet Auri</button>
+    <button class="action-btn" id="btn-toss-bunny">🐰 Toss Bunny</button>
+    <button class="action-btn" id="btn-treats">🐟🧀 Treats!</button>
+    <button class="action-btn" id="btn-sit">🧺 Sit on Blanket (Eye-Level)</button>
+  </div>
+  <div id="hint">Drag to look around • Tap Wallace, Auri, or items • Enter VR on Quest 3</div>
 
-function playDogSound(bank) {
-  initAudio();
-  const pool = loadedBuffers[bank];
+  <script type="module">
+    import * as THREE from 'three';
+    import { VRButton } from 'three/addons/webxr/VRButton.js';
 
-  // 1. Play real extracted audio clip if available (avoiding immediate repeats)
-  if (pool && pool.length > 0) {
-    let idx = Math.floor(Math.random() * pool.length);
-    if (pool.length > 1 && idx === lastIndex[bank]) {
-      idx = (idx + 1) % pool.length;
+    // =========================================================================
+    // 1. REAL AUDIO + FALLBACK SYNTHESIS ENGINE
+    // =========================================================================
+    const SOUND_BANKS = {
+      wallacePet: [
+        'audio/wallace_pet_1.mp3',
+        'audio/wallace_pet_2.mp3',
+        'audio/wallace_pet_3.mp3'
+      ],
+      auriPet: [
+        'audio/auri_pet_1.mp3',
+        'audio/auri_pet_2.mp3',
+        'audio/auri_pet_3.mp3'
+      ],
+      auriBark: [
+        'audio/auri_bark_1.mp3',
+        'audio/auri_bark_2.mp3',
+        'audio/auri_bark_3.mp3'
+      ]
+    };
+
+    const loadedBuffers = { wallacePet: [], auriPet: [], auriBark: [] };
+    let audioCtx = null;
+    const lastIndex = { wallacePet: -1, auriPet: -1, auriBark: -1 };
+    let lastSoundTime = { wallacePet: 0, auriPet: 0, auriBark: 0 };
+
+    function initAudio() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        preloadAudioBanks();
+      }
+      if (audioCtx.state === 'suspended') audioCtx.resume();
     }
-    lastIndex[bank] = idx;
 
-    const src = audioCtx.createBufferSource();
-    src.buffer = pool[idx];
-    // Slight natural pitch variation (+/- 4%)
-    src.playbackRate.value = 0.96 + Math.random() * 0.08;
-    src.connect(audioCtx.destination);
-    src.start(0);
-    return;
-  }
+    async function preloadAudioBanks() {
+      for (const [bank, paths] of Object.entries(SOUND_BANKS)) {
+        for (const path of paths) {
+          try {
+            const res = await fetch(path);
+            if (!res.ok) continue;
+            const arrayBuf = await res.arrayBuffer();
+            const audioBuf = await audioCtx.decodeAudioData(arrayBuf);
+            loadedBuffers[bank].push(audioBuf);
+          } catch (e) {
+            // File not uploaded yet; Web Audio fallback handles it
+          }
+        }
+      }
+    }
 
-  // 2. Realistic Web Audio fallback if MP3s aren't in the folder yet
-  const now = audioCtx.currentTime;
-  const osc = audioCtx.createOscillator();
-  const gain = audioCtx.createGain();
+    function playDogSound(bank, minIntervalMs = 900) {
+      initAudio();
+      const nowMs = performance.now();
+      if (nowMs - lastSoundTime[bank] < minIntervalMs) return;
+      lastSoundTime[bank] = nowMs;
 
-  if (bank === 'auriBark') {
-    // High-pitched energetic 6lb Maltese double-yip
-    osc.type = 'triangle';
-    const baseFreq = 680 + Math.random() * 120;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.45, now + 0.06);
-    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.85, now + 0.14);
+      const pool = loadedBuffers[bank];
+      if (pool && pool.length > 0) {
+        let idx = Math.floor(Math.random() * pool.length);
+        if (pool.length > 1 && idx === lastIndex[bank]) {
+          idx = (idx + 1) % pool.length;
+        }
+        lastIndex[bank] = idx;
 
-    gain.gain.setValueAtTime(0.01, now);
-    gain.gain.linearRampToValueAtTime(0.22, now + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+        const src = audioCtx.createBufferSource();
+        src.buffer = pool[idx];
+        src.playbackRate.value = 0.96 + Math.random() * 0.08;
+        src.connect(audioCtx.destination);
+        src.start(0);
+        return;
+      }
 
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start(now);
-    osc.stop(now + 0.17);
-  } else if (bank === 'wallacePet') {
-    // Calm, low happy sigh/groan from Wallace
-    osc.type = 'sine';
-    const startFreq = 190 + Math.random() * 30;
-    osc.frequency.setValueAtTime(startFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(115, now + 0.45);
+      // Realistic Web Audio fallback
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
 
-    gain.gain.setValueAtTime(0.01, now);
-    gain.gain.linearRampToValueAtTime(0.14, now + 0.08);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+      if (bank === 'auriBark') {
+        osc.type = 'triangle';
+        const baseFreq = 680 + Math.random() * 120;
+        osc.frequency.setValueAtTime(baseFreq, now);
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.45, now + 0.06);
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.85, now + 0.14);
+        gain.gain.setValueAtTime(0.01, now);
+        gain.gain.linearRampToValueAtTime(0.2, now + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.17);
+      } else if (bank === 'wallacePet') {
+        osc.type = 'sine';
+        const startFreq = 185 + Math.random() * 25;
+        osc.frequency.setValueAtTime(startFreq, now);
+        osc.frequency.exponentialRampToValueAtTime(110, now + 0.45);
+        gain.gain.setValueAtTime(0.01, now);
+        gain.gain.linearRampToValueAtTime(0.13, now + 0.08);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.5);
+      } else if (bank === 'auriPet') {
+        osc.type = 'sine';
+        const startFreq = 340 + Math.random() * 45;
+        osc.frequency.setValueAtTime(startFreq, now);
+        osc.frequency.linearRampToValueAtTime(startFreq + 65, now + 0.15);
+        osc.frequency.exponentialRampToValueAtTime(255, now + 0.32);
+        gain.gain.setValueAtTime(0.01, now);
+        gain.gain.linearRampToValueAtTime(0.11, now + 0.05);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.36);
+      }
+    }
 
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start(now);
-    osc.stop(now + 0.5);
-  } else if (bank === 'auriPet') {
-    // Soft affectionate Maltese trill/murmur
-    osc.type = 'sine';
-    const startFreq = 340 + Math.random() * 50;
-    osc.frequency.setValueAtTime(startFreq, now);
-    osc.frequency.linearRampToValueAtTime(startFreq + 70, now + 0.15);
-    osc.frequency.exponentialRampToValueAtTime(260, now + 0.32);
+    function playSqueak() {
+      initAudio();
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1650, now);
+      osc.frequency.exponentialRampToValueAtTime(2850, now + 0.08);
+      osc.frequency.exponentialRampToValueAtTime(1950, now + 0.2);
+      gain.gain.setValueAtTime(0.15, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.23);
+    }
 
-    gain.gain.setValueAtTime(0.01, now);
-    gain.gain.linearRampToValueAtTime(0.12, now + 0.05);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+    function playTreatChime() {
+      initAudio();
+      const now = audioCtx.currentTime;
+      [523.25, 659.25].forEach((freq, idx) => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.09);
+        gain.gain.setValueAtTime(0.1, now + idx * 0.09);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.09 + 0.25);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now + idx * 0.09);
+        osc.stop(now + idx * 0.09 + 0.26);
+      });
+    }
 
-    osc.connect(gain);
-    gain.connect(audioCtx.destination);
-    osc.start(now);
-    osc.stop(now + 0.36);
-  }
-}
+    // =========================================================================
+    // 2. SCENE, CAMERA, RENDERER & WEBXR SETUP
+    // =========================================================================
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x88ccf1);
+    scene.fog = new THREE.FogExp2(0x9bd4f5, 0.014);
+
+    const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.05, 120);
+    const rig = new THREE.Group();
+    rig.position.set(0, 0, 0);
+    camera.position.set(0, 1.45, 0);
+    rig.add(camera);
+    scene.add(rig);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+    document.body.appendChild(VRButton.createButton(renderer));
+
+    // Lighting
+    const hemiLight = new THREE.HemisphereLight(0xfff9e6, 0x4b7a34, 0.85);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfff2d6, 1.25);
+    sunLight.position.set(8, 15, 9);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.camera.near = 1;
+    sunLight.shadow.camera.far = 40;
+    const d = 10;
+    sunLight.shadow.camera.left = -d;
+    sunLight.shadow.camera.right = d;
+    sunLight.shadow.camera.top = d;
+    sunLight.shadow.camera.bottom = -d;
+    scene.add(sunLight);
+
+    // =========================================================================
+    // 3. PROCEDURAL TEXTURES & COLORADO MEADOW ENVIRONMENT
+    // =========================================================================
+    function makeGrassTexture() {
+      const c = document.createElement('canvas');
+      c.width = c.height = 512;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#538a36';
+      ctx.fillRect(0, 0, 512, 512);
+      const shades = ['#487a2d', '#629c42', '#6ea84d', '#3e6e25'];
+      for (let i = 0; i < 4500; i++) {
+        ctx.fillStyle = shades[i % shades.length];
+        ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, 6 + Math.random() * 6);
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(28, 28);
+      return tex;
+    }
+
+    function makeGinghamTexture() {
+      const c = document.createElement('canvas');
+      c.width = c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fbf4e4';
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.fillStyle = 'rgba(214, 72, 72, 0.45)';
+      for (let x = 0; x < 256; x += 32) ctx.fillRect(x, 0, 16, 256);
+      for (let y = 0; y < 256; y += 32) ctx.fillRect(0, y, 256, 16);
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(4, 3);
+      return tex;
+    }
+
+    const ground = new THREE.Mesh(
+      new THREE.CircleGeometry(55, 64),
+      new THREE.MeshStandardMaterial({ map: makeGrassTexture(), roughness: 0.95 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    // Picnic Blanket
+    const blanket = new THREE.Mesh(
+      new THREE.BoxGeometry(1.55, 0.015, 1.05),
+      new THREE.MeshStandardMaterial({ map: makeGinghamTexture(), roughness: 0.9 })
+    );
+    blanket.position.set(0, 0.008, -1.1);
+    blanket.receiveShadow = true;
+    scene.add(blanket);
+
+    // Rocky Mountain Backdrop
+    for (let i = 0; i < 20; i++) {
+      const angle = (i / 20) * Math.PI * 2;
+      const dist = 42 + (i % 3) * 4;
+      const h = 13 + (i % 4) * 3.5;
+      const r = 10 + (i % 3) * 2.5;
+      const peak = new THREE.Mesh(
+        new THREE.ConeGeometry(r, h, 7),
+        new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? 0x67798c : 0x58697a, roughness: 0.9 })
+      );
+      peak.position.set(Math.cos(angle) * dist, h / 2 - 0.5, Math.sin(angle) * dist);
+      scene.add(peak);
+
+      const snow = new THREE.Mesh(
+        new THREE.ConeGeometry(r * 0.34, h * 0.34, 7),
+        new THREE.MeshStandardMaterial({ color: 0xf7fbff, roughness: 0.6 })
+      );
+      snow.position.set(Math.cos(angle) * dist, h * 0.83 - 0.5, Math.sin(angle) * dist);
+      scene.add(snow);
+    }
+
+    // Ponderosa Pines
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x573720, roughness: 0.9 });
+    const pineMat = new THREE.MeshStandardMaterial({ color: 0x2d5a36, roughness: 0.85 });
+    for (let i = 0; i < 26; i++) {
+      const angle = (i / 26) * Math.PI * 2 + 0.12;
+      const dist = 14 + (i % 4) * 5;
+      const tree = new THREE.Group();
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.28, 1.7, 8), trunkMat);
+      trunk.position.y = 0.85;
+      const c1 = new THREE.Mesh(new THREE.ConeGeometry(1.45, 2.7, 9), pineMat);
+      c1.position.y = 2.5;
+      const c2 = new THREE.Mesh(new THREE.ConeGeometry(1.05, 2.2, 9), pineMat);
+      c2.position.y = 3.8;
+      tree.add(trunk, c1, c2);
+      tree.position.set(Math.cos(angle) * dist, 0, Math.sin(angle) * dist);
+      scene.add(tree);
+    }
+
+    // Colorado Wildflowers (Blue Columbine, Indian Paintbrush, Black-Eyed Susan)
+    const flowerPalettes = [
+      { petal: 0x5c85d6, center: 0xffffff },
+      { petal: 0xe84a27, center: 0xffd166 },
+      { petal: 0xffbe0b, center: 0x3d2314 },
+      { petal: 0xb5838d, center: 0xfff1e6 }
+    ];
+    const stemMat = new THREE.MeshStandardMaterial({ color: 0x3b6e26 });
+    for (let i = 0; i < 210; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = 1.45 + Math.random() * 14;
+      const x = Math.cos(angle) * radius;
+      const z = Math.sin(angle) * radius;
+      if (Math.abs(x) < 1.05 && z > -1.85 && z < -0.35) continue;
+
+      const pal = flowerPalettes[i % flowerPalettes.length];
+      const h = 0.13 + Math.random() * 0.13;
+      const fGroup = new THREE.Group();
+      const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, h, 5), stemMat);
+      stem.position.y = h / 2;
+      const petals = new THREE.Mesh(
+        new THREE.SphereGeometry(0.035, 8, 6),
+        new THREE.MeshStandardMaterial({ color: pal.petal, roughness: 0.7 })
+      );
+      petals.scale.set(1.25, 0.42, 1.25);
+      petals.position.y = h;
+      const center = new THREE.Mesh(
+        new THREE.SphereGeometry(0.015, 6, 6),
+        new THREE.MeshStandardMaterial({ color: pal.center })
+      );
+      center.position.y = h + 0.008;
+      fGroup.add(stem, petals, center);
+      fGroup.position.set(x, 0, z);
+      scene.add(fGroup);
+    }
+
+    // =========================================================================
+    // 4. INTERACTIVE TOYS & TREATS ON BLANKET
+    // =========================================================================
+    const grabbables = [];
+
+    // Squeaky Bunny (Auri's favorite!)
+    const bunny = new THREE.Group();
+    bunny.userData = { type: 'bunny', home: new THREE.Vector3(-0.38, 0.1, -1.05), vel: new THREE.Vector3(), grabbedBy: null };
+    const bunnyBody = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 12), new THREE.MeshStandardMaterial({ color: 0xff9ecd, roughness: 0.8 }));
+    bunnyBody.scale.set(1, 0.85, 1.25);
+    bunnyBody.castShadow = true;
+    const bunnyHead = new THREE.Mesh(new THREE.SphereGeometry(0.06, 12, 12), new THREE.MeshStandardMaterial({ color: 0xffb3d9, roughness: 0.8 }));
+    bunnyHead.position.set(0, 0.055, 0.085);
+    const earGeo = new THREE.CylinderGeometry(0.014, 0.016, 0.1, 8);
+    const earMat = new THREE.MeshStandardMaterial({ color: 0xffb3d9 });
+    const bEarL = new THREE.Mesh(earGeo, earMat);
+    bEarL.position.set(-0.022, 0.14, 0.075); bEarL.rotation.set(0.15, 0, 0.2);
+    const bEarR = new THREE.Mesh(earGeo, earMat);
+    bEarR.position.set(0.022, 0.14, 0.075); bEarR.rotation.set(0.15, 0, -0.2);
+    bunny.add(bunnyBody, bunnyHead, bEarL, bEarR);
+    bunny.position.copy(bunny.userData.home);
+    scene.add(bunny);
+    grabbables.push(bunny);
+
+    // Tuna Can (Wallace's favorite!)
+    const tunaCan = new THREE.Group();
+    tunaCan.userData = { type: 'tuna', home: new THREE.Vector3(0.05, 0.05, -1.1), vel: new THREE.Vector3(), grabbedBy: null };
+    const canMetal = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.072, 0.06, 18), new THREE.MeshStandardMaterial({ color: 0xc8d0d8, metalness: 0.65, roughness: 0.3 }));
+    canMetal.castShadow = true;
+    const canLabel = new THREE.Mesh(new THREE.CylinderGeometry(0.074, 0.074, 0.038, 18), new THREE.MeshStandardMaterial({ color: 0x1d6fa5 }));
+    const tunaTop = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.005, 16), new THREE.MeshStandardMaterial({ color: 0xe6957e, roughness: 0.6 }));
+    tunaTop.position.y = 0.031;
+    tunaCan.add(canMetal, canLabel, tunaTop);
+    tunaCan.position.copy(tunaCan.userData.home);
+    scene.add(tunaCan);
+    grabbables.push(tunaCan);
+
+    // Cheese Wedge (Auri's favorite!)
+    const cheese = new THREE.Group();
+    cheese.userData = { type: 'cheese', home: new THREE.Vector3(0.42, 0.05, -1.05), vel: new THREE.Vector3(), grabbedBy: null };
+    const cheeseBlock = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.06, 0.095), new THREE.MeshStandardMaterial({ color: 0xffca28, roughness: 0.65 }));
+    cheeseBlock.castShadow = true;
+    cheese.add(cheeseBlock);
+    cheese.position.copy(cheese.userData.home);
+    scene.add(cheese);
+    grabbables.push(cheese);
+
+    // =========================================================================
+    // 5. WALLACE (10lb Brown & Tan Spaniel Mix) & AURI (6lb White Floofy Maltese)
+    // =========================================================================
+    function buildWallace() {
+      const root = new THREE.Group();
+      const body = new THREE.Group();
+      root.add(body);
+
+      const brownMat = new THREE.MeshStandardMaterial({ color: 0x6b3e26, roughness: 0.85 });
+      const darkBrownMat = new THREE.MeshStandardMaterial({ color: 0x482614, roughness: 0.88 });
+      const tanMat = new THREE.MeshStandardMaterial({ color: 0xd9a066, roughness: 0.85 });
+      const eyeMat = new THREE.MeshStandardMaterial({ color: 0x18100a, roughness: 0.2 });
+
+      // Torso & Tan Chest
+      const torso = new THREE.Mesh(new THREE.SphereGeometry(0.155, 18, 16), brownMat);
+      torso.scale.set(0.88, 0.92, 1.45);
+      torso.position.set(0, 0.25, 0);
+      torso.castShadow = true;
+      const chest = new THREE.Mesh(new THREE.SphereGeometry(0.105, 14, 14), tanMat);
+      chest.scale.set(0.85, 0.95, 0.8);
+      chest.position.set(0, 0.24, 0.16);
+      body.add(torso, chest);
+
+      // Articulated Legs
+      const legGeo = new THREE.CylinderGeometry(0.03, 0.028, 0.21, 10);
+      const pawGeo = new THREE.SphereGeometry(0.033, 10, 10);
+      const legOffsets = [
+        [-0.08, 0.11, 0.13],
+        [0.08, 0.11, 0.13],
+        [-0.08, 0.11, -0.14],
+        [0.08, 0.11, -0.14]
+      ];
+      const legs = legOffsets.map(([x, y, z]) => {
+        const pivot = new THREE.Group();
+        pivot.position.set(x, y + 0.08, z);
+        const leg = new THREE.Mesh(legGeo, brownMat);
+        leg.position.y = -0.09;
+        leg.castShadow = true;
+        const paw = new THREE.Mesh(pawGeo, tanMat);
+        paw.position.set(0, -0.18, 0.01);
+        pivot.add(leg, paw);
+        body.add(pivot);
+        return pivot;
+      });
+
+      // Head Group
+      const headPivot = new THREE.Group();
+      headPivot.position.set(0, 0.37, 0.21);
+      const skull = new THREE.Mesh(new THREE.SphereGeometry(0.118, 18, 16), brownMat);
+      skull.castShadow = true;
+      const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.066, 14, 12), tanMat);
+      muzzle.scale.set(0.95, 0.85, 1.1);
+      muzzle.position.set(0, -0.03, 0.11);
+      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.021, 10, 10), eyeMat);
+      nose.position.set(0, -0.015, 0.175);
+
+      // Tan Eyebrows & Soulful Eyes
+      const browL = new THREE.Mesh(new THREE.SphereGeometry(0.015, 8, 8), tanMat);
+      browL.position.set(-0.042, 0.046, 0.105);
+      const browR = browL.clone(); browR.position.x = 0.042;
+
+      const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 10), eyeMat);
+      eyeL.position.set(-0.044, 0.02, 0.108);
+      const eyeR = eyeL.clone(); eyeR.position.x = 0.044;
+
+      const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const glintL = new THREE.Mesh(new THREE.SphereGeometry(0.005, 6, 6), glintMat);
+      glintL.position.set(-0.04, 0.026, 0.123);
+      const glintR = glintL.clone(); glintR.position.x = 0.048;
+
+      // Long Floppy Spaniel Ears
+      const earGeo = new THREE.SphereGeometry(0.055, 12, 12);
+      const earL = new THREE.Mesh(earGeo, darkBrownMat);
+      earL.scale.set(0.55, 1.85, 1.1);
+      earL.position.set(-0.122, -0.05, -0.01);
+      earL.rotation.z = 0.24;
+      earL.castShadow = true;
+      const earR = earL.clone();
+      earR.position.x = 0.122;
+      earR.rotation.z = -0.24;
+
+      headPivot.add(skull, muzzle, nose, browL, browR, eyeL, eyeR, glintL, glintR, earL, earR);
+      body.add(headPivot);
+
+      // Tail Pivot
+      const tailPivot = new THREE.Group();
+      tailPivot.position.set(0, 0.29, -0.21);
+      const tailShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.025, 0.16, 8), brownMat);
+      tailShaft.position.set(0, 0.06, -0.05);
+      tailShaft.rotation.x = -0.7;
+      const tailTip = new THREE.Mesh(new THREE.SphereGeometry(0.027, 8, 8), tanMat);
+      tailTip.position.set(0, 0.12, -0.1);
+      tailPivot.add(tailShaft, tailTip);
+      body.add(tailPivot);
+
+      return { root, body, headPivot, tailPivot, legs };
+    }
+
+    function buildAuri() {
+      const root = new THREE.Group();
+      const body = new THREE.Group();
+      root.add(body);
+
+      const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 });
+      const creamWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf7f7fa, roughness: 0.92 });
+      const eyeMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.15 });
+
+      // Floofy Cloud Torso
+      const torso = new THREE.Mesh(new THREE.SphereGeometry(0.125, 16, 14), whiteMat);
+      torso.scale.set(0.95, 0.92, 1.32);
+      torso.position.set(0, 0.19, 0);
+      torso.castShadow = true;
+      body.add(torso);
+
+      const fluffOffsets = [
+        [0.04, 0.21, 0.05, 0.09],
+        [-0.04, 0.21, -0.04, 0.09],
+        [0, 0.22, 0.1, 0.092],
+        [0, 0.2, -0.1, 0.088]
+      ];
+      fluffOffsets.forEach(([x, y, z, r]) => {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 12), creamWhiteMat);
+        puff.position.set(x, y, z);
+        body.add(puff);
+      });
+
+      // Petite Floofy Legs
+      const legGeo = new THREE.CylinderGeometry(0.027, 0.025, 0.15, 10);
+      const legOffsets = [
+        [-0.065, 0.08, 0.1],
+        [0.065, 0.08, 0.1],
+        [-0.065, 0.08, -0.1],
+        [0.065, 0.08, -0.1]
+      ];
+      const legs = legOffsets.map(([x, y, z]) => {
+        const pivot = new THREE.Group();
+        pivot.position.set(x, y + 0.06, z);
+        const leg = new THREE.Mesh(legGeo, whiteMat);
+        leg.position.y = -0.065;
+        leg.castShadow = true;
+        pivot.add(leg);
+        body.add(pivot);
+        return pivot;
+      });
+
+      // Floofy Head Group
+      const headPivot = new THREE.Group();
+      headPivot.position.set(0, 0.29, 0.15);
+      const skull = new THREE.Mesh(new THREE.SphereGeometry(0.102, 16, 14), whiteMat);
+      skull.castShadow = true;
+      const topFluff = new THREE.Mesh(new THREE.SphereGeometry(0.082, 12, 12), whiteMat);
+      topFluff.position.set(0, 0.036, 0.015);
+      const cheekL = new THREE.Mesh(new THREE.SphereGeometry(0.054, 10, 10), creamWhiteMat);
+      cheekL.position.set(-0.062, -0.015, 0.038);
+      const cheekR = cheekL.clone(); cheekR.position.x = 0.062;
+
+      const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.044, 10, 10), whiteMat);
+      muzzle.position.set(0, -0.02, 0.082);
+      const nose = new THREE.Mesh(new THREE.SphereGeometry(0.016, 8, 8), eyeMat);
+      nose.position.set(0, -0.01, 0.122);
+
+      const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.016, 10, 10), eyeMat);
+      eyeL.position.set(-0.035, 0.018, 0.092);
+      const eyeR = eyeL.clone(); eyeR.position.x = 0.035;
+
+      const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const glintL = new THREE.Mesh(new THREE.SphereGeometry(0.005, 6, 6), glintMat);
+      glintL.position.set(-0.031, 0.023, 0.105);
+      const glintR = glintL.clone(); glintR.position.x = 0.039;
+
+      // Fluffy Maltese Ears
+      const earGeo = new THREE.SphereGeometry(0.05, 10, 10);
+      const earL = new THREE.Mesh(earGeo, creamWhiteMat);
+      earL.scale.set(0.65, 1.45, 1.0);
+      earL.position.set(-0.092, -0.022, 0.01);
+      earL.rotation.z = 0.3;
+      const earR = earL.clone();
+      earR.position.x = 0.092;
+      earR.rotation.z = -0.3;
+
+      headPivot.add(skull, topFluff, cheekL, cheekR, muzzle, nose, eyeL, eyeR, glintL, glintR, earL, earR);
+      body.add(headPivot);
+
+      // Curly Arched White Maltese Plume Tail
+      const tailPivot = new THREE.Group();
+      tailPivot.position.set(0, 0.24, -0.14);
+      const curlPoints = [
+        [0, 0.03, -0.02, 0.038],
+        [0, 0.075, -0.035, 0.042],
+        [0, 0.115, -0.01, 0.044],
+        [0, 0.125, 0.03, 0.04],
+        [0, 0.105, 0.06, 0.032]
+      ];
+      curlPoints.forEach(([x, y, z, r]) => {
+        const tuft = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 10), whiteMat);
+        tuft.position.set(x, y, z);
+        tailPivot.add(tuft);
+      });
+      body.add(tailPivot);
+
+      return { root, body, headPivot, tailPivot, legs };
+    }
+
+    const wallace = buildWallace();
+    wallace.root.position.set(-0.55, 0, -2.0);
+    scene.add(wallace.root);
+
+    const auri = buildAuri();
+    auri.root.position.set(0.55, 0, -1.85);
+    scene.add(auri.root);
+
+    // =========================================================================
+    // 6. FLOATING HEARTS & INTERACTION TRIGGERS
+    // =========================================================================
+    const hearts = [];
+    function spawnHeart(worldPos, hexColor = '#ff4d6d') {
+      const c = document.createElement('canvas');
+      c.width = c.height = 128;
+      const ctx = c.getContext('2d');
+      ctx.font = '88px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = hexColor;
+      ctx.fillText('♥', 64, 68);
+
+      const tex = new THREE.CanvasTexture(c);
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(worldPos.x + (Math.random() - 0.5) * 0.15, worldPos.y + 0.45, worldPos.z);
+      sprite.scale.set(0.22, 0.22, 0.22);
+      scene.add(sprite);
+      hearts.push({ sprite, life: 0 });
+    }
+
+    const state = {
+      wallaceHappyUntil: 0,
+      auriHappyUntil: 0,
+      auriState: 'cuddle', // 'cuddle' | 'zoomies' | 'chase'
+      auriStateTimer: 0,
+      zoomieAngle: 0,
+      activeToyTime: 0,
+      sitting: false
+    };
+
+    function petWallace() {
+      state.wallaceHappyUntil = performance.now() + 2600;
+      spawnHeart(wallace.root.position, '#ff9f1c');
+      playDogSound('wallacePet', 1100);
+    }
+
+    function petAuri() {
+      state.auriState = 'cuddle';
+      state.auriHappyUntil = performance.now() + 2600;
+      spawnHeart(auri.root.position, '#ff4d6d');
+      playDogSound('auriPet', 1100);
+    }
+
+    function tossBunny() {
+      playSqueak();
+      playDogSound('auriBark', 200);
+      setTimeout(() => playDogSound('auriBark', 150), 230);
+
+      const angle = (Math.random() - 0.5) * 1.3;
+      const dist = 2.4 + Math.random() * 1.4;
+      bunny.position.set(0, 0.45, -1.0);
+      bunny.userData.vel.set(Math.sin(angle) * dist, 3.8, -Math.cos(angle) * dist);
+      state.activeToyTime = performance.now();
+      state.auriState = 'chase';
+      state.auriHappyUntil = performance.now() + 4500;
+      state.wallaceHappyUntil = performance.now() + 3000;
+    }
+
+    function giveTreats() {
+      playTreatChime();
+      state.wallaceHappyUntil = performance.now() + 5000;
+      state.auriHappyUntil = performance.now() + 5500;
+      state.auriState = 'zoomies';
+      state.auriStateTimer = performance.now() + 4200;
+
+      for (let i = 0; i < 4; i++) {
+        setTimeout(() => spawnHeart(wallace.root.position, '#ffb703'), i * 200);
+        setTimeout(() => spawnHeart(auri.root.position, '#ff4d6d'), i * 180);
+      }
+      playDogSound('auriBark', 300);
+    }
+
+    // UI Buttons
+    document.getElementById('btn-pet-wallace').addEventListener('click', petWallace);
+    document.getElementById('btn-pet-auri').addEventListener('click', petAuri);
+    document.getElementById('btn-toss-bunny').addEventListener('click', tossBunny);
+    document.getElementById('btn-treats').addEventListener('click', giveTreats);
+    document.getElementById('btn-sit').addEventListener('click', (e) => {
+      state.sitting = !state.sitting;
+      camera.position.y = state.sitting ? 0.55 : 1.45;
+      e.target.textContent = state.sitting ? '🧍 Stand Back Up' : '🧺 Sit on Blanket (Eye-Level)';
+    });
+
+    // =========================================================================
+    // 7. TOUCH / MOUSE CAMERA LOOK & TAP RAYCASTING + QUEST 3 CONTROLLERS
+    // =========================================================================
+    let yaw = 0, pitch = -0.12;
+    let isDragging = false, prevX = 0, prevY = 0, dragDist = 0;
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+
+    function handleTap(clientX, clientY) {
+      pointer.x = (clientX / window.innerWidth) * 2 - 1;
+      pointer.y = -(clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+
+      if (raycaster.intersectObject(wallace.root, true).length > 0) return petWallace();
+      if (raycaster.intersectObject(auri.root, true).length > 0) return petAuri();
+      if (raycaster.intersectObject(bunny, true).length > 0) return tossBunny();
+      if (raycaster.intersectObject(tunaCan, true).length > 0 || raycaster.intersectObject(cheese, true).length > 0) {
+        return giveTreats();
+      }
+    }
+
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      initAudio();
+      isDragging = true;
+      prevX = e.clientX;
+      prevY = e.clientY;
+      dragDist = 0;
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!isDragging || renderer.xr.isPresenting) return;
+      const dx = e.clientX - prevX;
+      const dy = e.clientY - prevY;
+      dragDist += Math.hypot(dx, dy);
+      prevX = e.clientX;
+      prevY = e.clientY;
+      yaw -= dx * 0.0045;
+      pitch = Math.max(-1.1, Math.min(0.8, pitch - dy * 0.0045));
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      if (isDragging && dragDist < 8) handleTap(e.clientX, e.clientY);
+      isDragging = false;
+    });
+
+    // Quest 3 VR Controllers (Grab, Throw & Petting Proximity)
+    const controllers = [renderer.xr.getController(0), renderer.xr.getController(1)];
+    controllers.forEach((ctrl) => {
+      const tip = new THREE.Mesh(
+        new THREE.SphereGeometry(0.025, 10, 10),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6 })
+      );
+      ctrl.add(tip);
+      ctrl.userData = { held: null, prevPos: new THREE.Vector3(), vel: new THREE.Vector3() };
+
+      ctrl.addEventListener('selectstart', () => {
+        initAudio();
+        const cPos = new THREE.Vector3();
+        ctrl.getWorldPosition(cPos);
+        for (const item of grabbables) {
+          if (cPos.distanceTo(item.position) < 0.3) {
+            ctrl.userData.held = item;
+            item.userData.grabbedBy = ctrl;
+            if (item.userData.type === 'bunny') {
+              playSqueak();
+              playDogSound('auriBark', 200);
+            }
+            break;
+          }
+        }
+      });
+
+      ctrl.addEventListener('selectend', () => {
+        const item = ctrl.userData.held;
+        if (item) {
+          item.userData.grabbedBy = null;
+          item.userData.vel.copy(ctrl.userData.vel).multiplyScalar(1.35);
+          if (item.userData.type === 'bunny') {
+            state.activeToyTime = performance.now();
+            state.auriState = 'chase';
+          }
+          ctrl.userData.held = null;
+        }
+      });
+
+      rig.add(ctrl);
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // =========================================================================
+    // 8. ANIMATION & DOG AI LOOP
+    // =========================================================================
+    const clock = new THREE.Clock();
+
+    function animate() {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const now = performance.now();
+
+      if (!renderer.xr.isPresenting) {
+        camera.rotation.order = 'YXZ';
+        camera.rotation.y = yaw;
+        camera.rotation.x = pitch;
+      }
+
+      const playerPos = new THREE.Vector3();
+      camera.getWorldPosition(playerPos);
+
+      // Update VR Controllers (Velocity & Proximity Petting)
+      controllers.forEach((ctrl) => {
+        const cPos = new THREE.Vector3();
+        ctrl.getWorldPosition(cPos);
+        if (cPos.lengthSq() > 0) {
+          ctrl.userData.vel.subVectors(cPos, ctrl.userData.prevPos).divideScalar(dt || 0.016);
+          ctrl.userData.prevPos.copy(cPos);
+
+          if (!ctrl.userData.held) {
+            if (cPos.distanceTo(wallace.root.position.clone().add(new THREE.Vector3(0, 0.28, 0))) < 0.36) {
+              petWallace();
+            }
+            if (cPos.distanceTo(auri.root.position.clone().add(new THREE.Vector3(0, 0.22, 0))) < 0.34) {
+              petAuri();
+            }
+          }
+        }
+      });
+
+      // Update Toys & Treats Physics
+      grabbables.forEach((item) => {
+        if (item.userData.grabbedBy) {
+          item.userData.grabbedBy.getWorldPosition(item.position);
+        } else if (item.position.y > item.userData.home.y || item.userData.vel.lengthSq() > 0.002) {
+          item.userData.vel.y -= 9.8 * dt;
+          item.position.addScaledVector(item.userData.vel, dt);
+          if (item.position.y <= item.userData.home.y) {
+            item.position.y = item.userData.home.y;
+            if (Math.abs(item.userData.vel.y) > 1.1) {
+              item.userData.vel.y *= -0.35;
+              item.userData.vel.x *= 0.55;
+              item.userData.vel.z *= 0.55;
+              if (item.userData.type === 'bunny') playSqueak();
+            } else {
+              item.userData.vel.set(0, 0, 0);
+            }
+          }
+        }
+
+        // Treat proximity feeding
+        if (item.userData.type === 'tuna' && item.position.distanceTo(wallace.root.position) < 0.75) {
+          giveTreats();
+          item.position.copy(item.userData.home);
+          item.userData.vel.set(0, 0, 0);
+          item.userData.grabbedBy = null;
+        }
+        if (item.userData.type === 'cheese' && item.position.distanceTo(auri.root.position) < 0.75) {
+          giveTreats();
+          item.position.copy(item.userData.home);
+          item.userData.vel.set(0, 0, 0);
+          item.userData.grabbedBy = null;
+        }
+      });
+
+      // --- WALLACE AI (Calm, Empathetic, Always Looks at You & Wags Tail) ---
+      const wHappy = now < state.wallaceHappyUntil;
+      const wTarget = new THREE.Vector3(playerPos.x - 0.52, 0, playerPos.z - 1.35);
+      if (now - state.activeToyTime < 5500) {
+        wTarget.set(bunny.position.x - 0.35, 0, bunny.position.z);
+      }
+      const wDir = wTarget.sub(wallace.root.position);
+      wDir.y = 0;
+      const wDist = wDir.length();
+
+      if (wDist > 0.16) {
+        wDir.normalize();
+        wallace.root.position.addScaledVector(wDir, 1.05 * dt);
+        wallace.root.rotation.y = Math.atan2(wDir.x, wDir.z);
+        const stride = Math.sin(now * 0.011) * 0.45;
+        wallace.legs[0].rotation.x = stride;
+        wallace.legs[3].rotation.x = stride;
+        wallace.legs[1].rotation.x = -stride;
+        wallace.legs[2].rotation.x = -stride;
+        wallace.body.position.y = Math.abs(Math.sin(now * 0.011)) * 0.022;
+      } else {
+        const lookAngle = Math.atan2(playerPos.x - wallace.root.position.x, playerPos.z - wallace.root.position.z);
+        wallace.root.rotation.y += (lookAngle - wallace.root.rotation.y) * 2.5 * dt;
+        wallace.legs.forEach((l) => (l.rotation.x *= 0.85));
+        wallace.body.position.y = wHappy ? Math.abs(Math.sin(now * 0.014)) * 0.045 : Math.sin(now * 0.003) * 0.005;
+      }
+      wallace.headPivot.rotation.x = -0.26;
+      wallace.headPivot.rotation.z = Math.sin(now * 0.0018) * 0.11;
+      wallace.tailPivot.rotation.z = Math.sin(now * (wHappy ? 0.016 : 0.006)) * (wHappy ? 0.62 : 0.35);
+
+      // --- AURI AI (Energetic 6lb Floof: Zoomies, Bunny Chase & Cuddles) ---
+      const aHappy = now < state.auriHappyUntil;
+      if (now - state.activeToyTime < 5000) {
+        state.auriState = 'chase';
+      } else if (state.auriState === 'chase') {
+        state.auriState = 'cuddle';
+      }
+
+      if (state.auriState === 'cuddle' && !aHappy && Math.random() < 0.002) {
+        state.auriState = 'zoomies';
+        state.auriStateTimer = now + 4500;
+      }
+      if (state.auriState === 'zoomies' && now > state.auriStateTimer) {
+        state.auriState = 'cuddle';
+      }
+
+      let aTarget = new THREE.Vector3(playerPos.x + 0.42, 0, playerPos.z - 1.15);
+      let aSpeed = 1.75;
+
+      if (state.auriState === 'zoomies') {
+        state.zoomieAngle += 3.5 * dt;
+        aTarget.set(
+          playerPos.x + Math.sin(state.zoomieAngle) * 2.2,
+          0,
+          playerPos.z - 1.75 + Math.sin(state.zoomieAngle * 2) * 1.0
+        );
+        aSpeed = 3.2;
+      } else if (state.auriState === 'chase') {
+        aTarget.set(bunny.position.x + 0.22, 0, bunny.position.z);
+        aSpeed = 3.0;
+      }
+
+      const aDir = aTarget.sub(auri.root.position);
+      aDir.y = 0;
+      if (aDir.length() > 0.14) {
+        aDir.normalize();
+        auri.root.position.addScaledVector(aDir, aSpeed * dt);
+        auri.root.rotation.y = Math.atan2(aDir.x, aDir.z);
+        const stride = Math.sin(now * 0.019) * 0.65;
+        auri.legs[0].rotation.x = stride;
+        auri.legs[3].rotation.x = stride;
+        auri.legs[1].rotation.x = -stride;
+        auri.legs[2].rotation.x = -stride;
+        auri.body.position.y = Math.abs(Math.sin(now * 0.02)) * (state.auriState === 'zoomies' ? 0.09 : 0.045);
+      } else {
+        const lookAngle = Math.atan2(playerPos.x - auri.root.position.x, playerPos.z - auri.root.position.z);
+        auri.root.rotation.y += (lookAngle - auri.root.rotation.y) * 4 * dt;
+        auri.legs.forEach((l) => (l.rotation.x *= 0.85));
+        auri.body.position.y = aHappy ? Math.abs(Math.sin(now * 0.018)) * 0.075 : Math.sin(now * 0.004) * 0.005;
+      }
+      auri.headPivot.rotation.x = -0.28;
+      auri.headPivot.rotation.z = Math.sin(now * 0.0045) * 0.14;
+      auri.tailPivot.rotation.z = Math.sin(now * (aHappy || state.auriState === 'zoomies' ? 0.022 : 0.011)) * 0.55;
+
+      // Update Floating Hearts
+      for (let i = hearts.length - 1; i >= 0; i--) {
+        const h = hearts[i];
+        h.life += dt;
+        h.sprite.position.y += 0.45 * dt;
+        h.sprite.material.opacity = Math.max(0, 1 - h.life);
+        if (h.life >= 1) {
+          scene.remove(h.sprite);
+          hearts.splice(i, 1);
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    renderer.setAnimationLoop(animate);
+  </script>
+</body>
+</html>
