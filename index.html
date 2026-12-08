@@ -11,7 +11,8 @@
       background: #7ec8f2; font-family: system-ui, -apple-system, sans-serif;
       touch-action: none;
     }
-    canvas { display: block; width: 100vw; height: 100vh; cursor: pointer; }
+    canvas { display: block; width: 100vw; height: 100vh; cursor: grab; }
+    canvas:active { cursor: grabbing; }
     #ui-bar {
       position: fixed; top: 12px; left: 12px; z-index: 20;
       display: flex; flex-wrap: wrap; gap: 6px; max-width: 360px;
@@ -413,12 +414,13 @@
     grabbables.push(cheese);
 
     // =========================================================================
-    // 5. WALLACE & AURI MODELS (WITH LARGER HITBOXES FOR EASY CLICKING)
+    // 5. WALLACE & AURI MODELS (WITH RAYCASTABLE TRANSPARENT HITBOXES)
     // =========================================================================
-    function addClickHitbox(parent, name, radius = 0.38, yOffset = 0.25) {
+    function addClickHitbox(parent, name, radius = 0.45, yOffset = 0.25) {
+      // IMPORTANT: visible must remain true with opacity: 0 so Three.js Raycaster hits it!
       const hitMesh = new THREE.Mesh(
-        new THREE.SphereGeometry(radius, 8, 8),
-        new THREE.MeshBasicMaterial({ visible: false })
+        new THREE.SphereGeometry(radius, 10, 10),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
       );
       hitMesh.position.set(0, yOffset, 0);
       hitMesh.name = name;
@@ -429,7 +431,7 @@
       const root = new THREE.Group();
       const body = new THREE.Group();
       root.add(body);
-      addClickHitbox(root, 'wallace-hitbox', 0.42, 0.28);
+      addClickHitbox(root, 'wallace-hitbox', 0.46, 0.28);
 
       const brownMat = new THREE.MeshStandardMaterial({ color: 0x6b3e26, roughness: 0.85 });
       const darkBrownMat = new THREE.MeshStandardMaterial({ color: 0x482614, roughness: 0.88 });
@@ -519,7 +521,7 @@
       const root = new THREE.Group();
       const body = new THREE.Group();
       root.add(body);
-      addClickHitbox(root, 'auri-hitbox', 0.38, 0.22);
+      addClickHitbox(root, 'auri-hitbox', 0.42, 0.22);
 
       const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92 });
       const creamWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf7f7fa, roughness: 0.92 });
@@ -675,27 +677,27 @@
       auriState: 'cuddle', // 'cuddle' | 'zoomies' | 'chase'
       auriStateTimer: 0,
       zoomieAngle: 0,
-      activeToyTime: 0,
+      activeToyTime: -999999,
       sitting: false
     };
 
     function petWallace() {
       const now = performance.now();
       state.wallaceSpinStart = now;
-      state.wallaceSitUntil = now + 4500;
-      state.wallaceHappyUntil = now + 4500;
+      state.wallaceSitUntil = now + 5000;
+      state.wallaceHappyUntil = now + 5000;
       spawnHeart('wallace', wallace.root.position, '#ff9f1c');
-      playDogSound('wallacePet', 1100);
+      playDogSound('wallacePet', 1000);
     }
 
     function petAuri() {
       const now = performance.now();
       state.auriState = 'cuddle';
       state.auriSpinStart = now;
-      state.auriSitUntil = now + 4500;
-      state.auriHappyUntil = now + 4500;
+      state.auriSitUntil = now + 5000;
+      state.auriHappyUntil = now + 5000;
       spawnHeart('auri', auri.root.position, '#ff4d6d');
-      playDogSound('auriPet', 1100);
+      playDogSound('auriPet', 1000);
     }
 
     function tossBunny() {
@@ -703,15 +705,16 @@
       playDogSound('auriBark', 250);
       setTimeout(() => playDogSound('auriBark', 200), 260);
 
-      const angle = (Math.random() - 0.5) * 1.2;
-      const dist = 2.2 + Math.random() * 1.2;
+      const angle = (Math.random() - 0.5) * 1.3;
+      const dist = 2.4 + Math.random() * 1.4;
       bunny.position.set(0, 0.45, -1.0);
-      bunny.userData.vel.set(Math.sin(angle) * dist, 3.6, -Math.cos(angle) * dist);
+      bunny.userData.vel.set(Math.sin(angle) * dist, 3.8, -Math.cos(angle) * dist);
       state.activeToyTime = performance.now();
       state.auriState = 'chase';
       state.auriSitUntil = 0;
-      state.auriHappyUntil = performance.now() + 4000;
-      state.wallaceHappyUntil = performance.now() + 3000;
+      state.wallaceSitUntil = 0;
+      state.auriHappyUntil = performance.now() + 5000;
+      state.wallaceHappyUntil = performance.now() + 4500;
     }
 
     function giveTreats() {
@@ -721,8 +724,8 @@
       state.auriSitUntil = 0;
       state.wallaceSpinStart = now;
       state.auriSpinStart = now;
-      state.wallaceHappyUntil = now + 4000;
-      state.auriHappyUntil = now + 4200;
+      state.wallaceHappyUntil = now + 4500;
+      state.auriHappyUntil = now + 4500;
       state.auriState = 'cuddle';
 
       spawnHeart('wallace', wallace.root.position, '#ffb703');
@@ -743,7 +746,7 @@
     // =========================================================================
     // 7. TOUCH / MOUSE CAMERA LOOK & DIRECT CLICKING + QUEST 3 CONTROLLERS
     // =========================================================================
-    let yaw = 0, pitch = -0.16;
+    let yaw = 0, pitch = -0.18;
     let isDragging = false, prevX = 0, prevY = 0, dragDist = 0;
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
@@ -753,11 +756,16 @@
       pointer.y = -(clientY / window.innerHeight) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
 
-      if (raycaster.intersectObject(wallace.root, true).length > 0) return petWallace();
-      if (raycaster.intersectObject(auri.root, true).length > 0) return petAuri();
-      if (raycaster.intersectObject(bunny, true).length > 0) return tossBunny();
-      if (raycaster.intersectObject(tunaCan, true).length > 0 || raycaster.intersectObject(cheese, true).length > 0) {
-        return giveTreats();
+      const hits = raycaster.intersectObjects([wallace.root, auri.root, bunny, tunaCan, cheese], true);
+      if (hits.length > 0) {
+        let obj = hits[0].object;
+        while (obj) {
+          if (obj === wallace.root) return petWallace();
+          if (obj === auri.root) return petAuri();
+          if (obj === bunny) return tossBunny();
+          if (obj === tunaCan || obj === cheese) return giveTreats();
+          obj = obj.parent;
+        }
       }
     }
 
@@ -781,7 +789,7 @@
     });
 
     window.addEventListener('pointerup', (e) => {
-      if (isDragging && dragDist < 10) handleTap(e.clientX, e.clientY);
+      if (isDragging && dragDist < 12) handleTap(e.clientX, e.clientY);
       isDragging = false;
     });
 
@@ -801,7 +809,6 @@
         const cPos = new THREE.Vector3();
         ctrl.getWorldPosition(cPos);
 
-        // 1. Check close-range grab for toys/treats
         for (const item of grabbables) {
           if (cPos.distanceTo(item.position) < 0.3) {
             ctrl.userData.held = item;
@@ -814,16 +821,20 @@
           }
         }
 
-        // 2. Otherwise cast ray from controller to click Wallace, Auri, or items from afar
         tempMatrix.identity().extractRotation(ctrl.matrixWorld);
         raycaster.ray.origin.setFromMatrixPosition(ctrl.matrixWorld);
         raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tempMatrix);
 
-        if (raycaster.intersectObject(wallace.root, true).length > 0) return petWallace();
-        if (raycaster.intersectObject(auri.root, true).length > 0) return petAuri();
-        if (raycaster.intersectObject(bunny, true).length > 0) return tossBunny();
-        if (raycaster.intersectObject(tunaCan, true).length > 0 || raycaster.intersectObject(cheese, true).length > 0) {
-          return giveTreats();
+        const hits = raycaster.intersectObjects([wallace.root, auri.root, bunny, tunaCan, cheese], true);
+        if (hits.length > 0) {
+          let obj = hits[0].object;
+          while (obj) {
+            if (obj === wallace.root) return petWallace();
+            if (obj === auri.root) return petAuri();
+            if (obj === bunny) return tossBunny();
+            if (obj === tunaCan || obj === cheese) return giveTreats();
+            obj = obj.parent;
+          }
         }
       });
 
@@ -858,7 +869,7 @@
       if (isSpinning) {
         // Joyful 360-degree spin!
         dog.body.rotation.y = spinProgress * Math.PI * 2;
-        dog.body.position.y = Math.sin(spinProgress * Math.PI) * 0.04;
+        dog.body.position.y = Math.sin(spinProgress * Math.PI) * 0.045;
         dog.body.rotation.x *= 0.8;
         const trot = Math.sin(spinProgress * Math.PI * 6) * 0.35;
         dog.legs[0].rotation.x = trot;
@@ -868,18 +879,18 @@
         dog.eyeL.scale.y = 1.0;
         dog.eyeR.scale.y = 1.0;
       } else if (isSitting) {
-        // Sitting politely, leaning into scritches with happy squinted eyes & tail wag
+        // Proper sit back on haunches (chest tilted UP +0.34 rad, hind legs tucked!)
         dog.body.rotation.y *= 0.82;
-        dog.body.rotation.x += (-0.32 - dog.body.rotation.x) * 6 * dt;
-        dog.body.position.y += (-0.045 - dog.body.position.y) * 6 * dt;
-        dog.legs[2].rotation.x += (-0.95 - dog.legs[2].rotation.x) * 6 * dt;
-        dog.legs[3].rotation.x += (-0.95 - dog.legs[3].rotation.x) * 6 * dt;
+        dog.body.rotation.x += (-0.34 - dog.body.rotation.x) * 6 * dt;
+        dog.body.position.y += (-0.04 - dog.body.position.y) * 6 * dt;
+        dog.legs[2].rotation.x += (-1.05 - dog.legs[2].rotation.x) * 6 * dt;
+        dog.legs[3].rotation.x += (-1.05 - dog.legs[3].rotation.x) * 6 * dt;
         dog.legs[0].rotation.x += (0.28 - dog.legs[0].rotation.x) * 6 * dt;
         dog.legs[1].rotation.x += (0.28 - dog.legs[1].rotation.x) * 6 * dt;
 
         // Gentle scritch head-tilt & body wiggle
-        dog.headPivot.rotation.z = 0.22 + Math.sin(now * 0.005) * 0.1;
-        dog.body.rotation.z = Math.sin(now * 0.006) * 0.05;
+        dog.headPivot.rotation.z = 0.24 + Math.sin(now * 0.005) * 0.1;
+        dog.body.rotation.z = Math.sin(now * 0.006) * 0.055;
         dog.eyeL.scale.y = 0.35;
         dog.eyeR.scale.y = 0.35;
       } else {
@@ -892,8 +903,8 @@
         dog.eyeR.scale.y = 1.0;
       }
 
-      const wagSpeed = (isSpinning || isSitting) ? baseTailSpeed * 1.9 : baseTailSpeed;
-      const wagAmp = (isSpinning || isSitting) ? 0.55 : 0.32;
+      const wagSpeed = (isSpinning || isSitting) ? baseTailSpeed * 2.1 : baseTailSpeed;
+      const wagAmp = (isSpinning || isSitting) ? 0.58 : 0.32;
       dog.tailPivot.rotation.z = Math.sin(now * wagSpeed) * wagAmp;
     }
 
@@ -919,10 +930,10 @@
           ctrl.userData.prevPos.copy(cPos);
 
           if (!ctrl.userData.held) {
-            if (cPos.distanceTo(wallace.root.position.clone().add(new THREE.Vector3(0, 0.28, 0))) < 0.36) {
+            if (cPos.distanceTo(wallace.root.position.clone().add(new THREE.Vector3(0, 0.28, 0))) < 0.38) {
               if (now > state.wallaceSitUntil - 500) petWallace();
             }
-            if (cPos.distanceTo(auri.root.position.clone().add(new THREE.Vector3(0, 0.22, 0))) < 0.34) {
+            if (cPos.distanceTo(auri.root.position.clone().add(new THREE.Vector3(0, 0.22, 0))) < 0.36) {
               if (now > state.auriSitUntil - 500) petAuri();
             }
           }
@@ -976,33 +987,34 @@
       const wSpinElapsed = (now - state.wallaceSpinStart) / 650;
       const wSpinning = state.wallaceSpinStart > 0 && wSpinElapsed < 1;
       const wSitting = now < state.wallaceSitUntil;
+      const chasingBunny = (now - state.activeToyTime) < 5500;
 
-      const wTarget = new THREE.Vector3(playerPos.x - 0.52, 0, playerPos.z - 1.35);
-      if (now - state.activeToyTime < 5000 && !wSitting) {
-        wTarget.set(bunny.position.x - 0.35, 0, bunny.position.z);
+      const wTarget = new THREE.Vector3(playerPos.x - 0.52, 0, playerPos.z - 1.55);
+      if (chasingBunny && !wSitting) {
+        wTarget.set(bunny.position.x - 0.35, 0, bunny.position.z + 0.15);
       }
       const wDir = wTarget.sub(wallace.root.position);
       wDir.y = 0;
 
-      if (wDir.length() > 0.16 && !wSitting && !wSpinning) {
+      if (wDir.length() > 0.14 && !wSitting && !wSpinning) {
         wDir.normalize();
-        wallace.root.position.addScaledVector(wDir, 1.0 * dt);
+        wallace.root.position.addScaledVector(wDir, 1.15 * dt);
         wallace.root.rotation.y = Math.atan2(wDir.x, wDir.z);
         wallace.body.rotation.y = 0;
         wallace.body.rotation.x = 0;
-        const stride = Math.sin(now * 0.01) * 0.42;
+        const stride = Math.sin(now * 0.011) * 0.45;
         wallace.legs[0].rotation.x = stride;
         wallace.legs[3].rotation.x = stride;
         wallace.legs[1].rotation.x = -stride;
         wallace.legs[2].rotation.x = -stride;
-        wallace.body.position.y = Math.abs(Math.sin(now * 0.01)) * 0.02;
-        wallace.tailPivot.rotation.z = Math.sin(now * 0.007) * 0.35;
+        wallace.body.position.y = Math.abs(Math.sin(now * 0.011)) * 0.022;
+        wallace.tailPivot.rotation.z = Math.sin(now * 0.008) * 0.38;
       } else {
         const lookAngle = Math.atan2(playerPos.x - wallace.root.position.x, playerPos.z - wallace.root.position.z);
         wallace.root.rotation.y += (lookAngle - wallace.root.rotation.y) * 3.5 * dt;
         applySitAndScritchesPose(wallace, dt, now, wSpinning, wSpinElapsed, wSitting, 0.006);
       }
-      wallace.headPivot.rotation.x = wSitting ? -0.12 : -0.25;
+      wallace.headPivot.rotation.x = wSitting ? 0.12 : -0.25;
       if (!wSitting) wallace.headPivot.rotation.z = Math.sin(now * 0.0018) * 0.1;
 
       // --- AURI AI (Peppy & Sweet, Calmed-Down Pace) ---
@@ -1010,35 +1022,34 @@
       const aSpinning = state.auriSpinStart > 0 && aSpinElapsed < 1;
       const aSitting = now < state.auriSitUntil;
 
-      if (now - state.activeToyTime < 4500 && !aSitting) {
+      if (chasingBunny && !aSitting) {
         state.auriState = 'chase';
       } else if (state.auriState === 'chase') {
         state.auriState = 'cuddle';
       }
 
-      // Gentle occasional zoomie lap (much rarer & calmer)
-      if (state.auriState === 'cuddle' && !aSitting && !aSpinning && Math.random() < 0.0005) {
+      if (state.auriState === 'cuddle' && !aSitting && !aSpinning && Math.random() < 0.0004) {
         state.auriState = 'zoomies';
-        state.auriStateTimer = now + 3200;
+        state.auriStateTimer = now + 3000;
       }
       if (state.auriState === 'zoomies' && now > state.auriStateTimer) {
         state.auriState = 'cuddle';
       }
 
-      let aTarget = new THREE.Vector3(playerPos.x + 0.45, 0, playerPos.z - 1.2);
-      let aSpeed = 1.25;
+      let aTarget = new THREE.Vector3(playerPos.x + 0.48, 0, playerPos.z - 1.45);
+      let aSpeed = 1.3;
 
       if (state.auriState === 'zoomies' && !aSitting) {
-        state.zoomieAngle += 1.85 * dt; // Calmer circular trot around the meadow
+        state.zoomieAngle += 1.8 * dt;
         aTarget.set(
           playerPos.x + Math.sin(state.zoomieAngle) * 1.75,
           0,
           playerPos.z - 1.65 + Math.cos(state.zoomieAngle) * 0.75
         );
-        aSpeed = 1.95;
+        aSpeed = 1.9;
       } else if (state.auriState === 'chase' && !aSitting) {
-        aTarget.set(bunny.position.x + 0.22, 0, bunny.position.z);
-        aSpeed = 2.05;
+        aTarget.set(bunny.position.x + 0.25, 0, bunny.position.z + 0.15);
+        aSpeed = 2.15;
       }
 
       const aDir = aTarget.sub(auri.root.position);
@@ -1062,7 +1073,7 @@
         auri.root.rotation.y += (lookAngle - auri.root.rotation.y) * 4 * dt;
         applySitAndScritchesPose(auri, dt, now, aSpinning, aSpinElapsed, aSitting, 0.0085);
       }
-      auri.headPivot.rotation.x = aSitting ? -0.14 : -0.26;
+      auri.headPivot.rotation.x = aSitting ? 0.1 : -0.26;
       if (!aSitting) auri.headPivot.rotation.z = Math.sin(now * 0.003) * 0.11;
 
       // Update Floating Hearts
