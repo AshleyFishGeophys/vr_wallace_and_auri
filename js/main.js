@@ -27,7 +27,6 @@ renderer.xr.enabled = true;
 document.body.appendChild(renderer.domElement);
 document.body.appendChild(VRButton.createButton(renderer));
 
-// Build World, Wallace & Auri
 const { bunny, tunaCan, cheese, grabbables } = buildEnvironment(scene);
 const wallace = buildWallace();
 const auri = buildAuri();
@@ -73,9 +72,13 @@ const state = {
   wallaceHappyUntil: 0,
   wallaceSpinStart: 0,
   wallaceSitUntil: 0,
+  wallaceTreatStart: 0,
+  wallaceTreatEnd: 0,
   auriHappyUntil: 0,
   auriSpinStart: 0,
   auriSitUntil: 0,
+  auriTreatStart: 0,
+  auriTreatEnd: 0,
   auriState: 'cuddle',
   auriStateTimer: 0,
   zoomieAngle: 0,
@@ -85,6 +88,7 @@ const state = {
 
 function petWallace() {
   const now = performance.now();
+  state.wallaceTreatEnd = 0;
   state.wallaceSpinStart = now;
   state.wallaceSitUntil = now + 5000;
   state.wallaceHappyUntil = now + 5000;
@@ -94,6 +98,7 @@ function petWallace() {
 
 function petAuri() {
   const now = performance.now();
+  state.auriTreatEnd = 0;
   state.auriState = 'cuddle';
   state.auriSpinStart = now;
   state.auriSitUntil = now + 5000;
@@ -115,24 +120,39 @@ function tossBunny() {
   state.auriState = 'chase';
   state.auriSitUntil = 0;
   state.wallaceSitUntil = 0;
+  state.auriTreatEnd = 0;
+  state.wallaceTreatEnd = 0;
   state.auriHappyUntil = performance.now() + 5000;
   state.wallaceHappyUntil = performance.now() + 4500;
 }
 
-function giveTreats() {
+function giveWallaceTuna() {
   playTreatChime();
   const now = performance.now();
   state.wallaceSitUntil = 0;
-  state.auriSitUntil = 0;
-  state.wallaceSpinStart = now;
-  state.auriSpinStart = now;
-  state.wallaceHappyUntil = now + 4500;
-  state.auriHappyUntil = now + 4500;
-  state.auriState = 'cuddle';
-
+  state.wallaceSpinStart = 0;
+  state.wallaceTreatStart = now;
+  state.wallaceTreatEnd = now + 5500;
+  state.wallaceHappyUntil = now + 5500;
   spawnHeart('wallace', wallace.root.position, '#ffb703');
+}
+
+function giveAuriCheese() {
+  playTreatChime();
+  const now = performance.now();
+  state.auriSitUntil = 0;
+  state.auriSpinStart = 0;
+  state.auriState = 'cuddle';
+  state.auriTreatStart = now;
+  state.auriTreatEnd = now + 6000;
+  state.auriHappyUntil = now + 6000;
   spawnHeart('auri', auri.root.position, '#ff4d6d');
   playDogSound('auriBark', 300);
+}
+
+function giveTreats() {
+  giveWallaceTuna();
+  giveAuriCheese();
 }
 
 // Desktop / Mobile UI Buttons
@@ -147,7 +167,7 @@ document.getElementById('btn-sit').addEventListener('click', (e) => {
 });
 
 // =========================================================================
-// 3. DESKTOP / TOUCH CONTROLS & QUEST 3 CONTROLLERS (WITH LASER POINTERS)
+// 3. DESKTOP / TOUCH CONTROLS & QUEST 3 CONTROLLERS
 // =========================================================================
 let yaw = 0, pitch = -0.18;
 let isDragging = false, prevX = 0, prevY = 0, dragDist = 0;
@@ -161,7 +181,8 @@ function triggerHitObject(hits) {
     if (obj === wallace.root) return petWallace();
     if (obj === auri.root) return petAuri();
     if (obj === bunny) return tossBunny();
-    if (obj === tunaCan || obj === cheese) return giveTreats();
+    if (obj === tunaCan) return giveWallaceTuna();
+    if (obj === cheese) return giveAuriCheese();
     obj = obj.parent;
   }
 }
@@ -205,7 +226,6 @@ controllers.forEach((ctrl) => {
   );
   ctrl.add(tip);
 
-  // Subtle laser beam for aiming at Wallace, Auri, or items in VR
   const lineGeo = new THREE.BufferGeometry().setFromPoints([
     new THREE.Vector3(0, 0, 0),
     new THREE.Vector3(0, 0, -4)
@@ -264,8 +284,14 @@ window.addEventListener('resize', () => {
 });
 
 // =========================================================================
-// 4. SHARED SIT + SPIN + SCRITCHES ANIMATION & MAIN LOOP
+// 4. SHARED HELPERS & MAIN LOOP
 // =========================================================================
+function lerpAngle(current, target, factor) {
+  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + diff * Math.min(1, factor);
+}
+
 function applySitPose(dog, dt, now, isSpinning, spinProgress, isSitting, baseTailSpeed) {
   if (isSpinning) {
     dog.body.rotation.y = spinProgress * Math.PI * 2;
@@ -325,83 +351,3 @@ function animate() {
     const cPos = new THREE.Vector3();
     ctrl.getWorldPosition(cPos);
     if (cPos.lengthSq() > 0) {
-      ctrl.userData.vel.subVectors(cPos, ctrl.userData.prevPos).divideScalar(dt || 0.016);
-      ctrl.userData.prevPos.copy(cPos);
-
-      if (!ctrl.userData.held) {
-        if (cPos.distanceTo(wallace.root.position.clone().add(new THREE.Vector3(0, 0.28, 0))) < 0.38) {
-          if (now > state.wallaceSitUntil - 500) petWallace();
-        }
-        if (cPos.distanceTo(auri.root.position.clone().add(new THREE.Vector3(0, 0.22, 0))) < 0.36) {
-          if (now > state.auriSitUntil - 500) petAuri();
-        }
-      }
-    }
-  });
-
-  // Toy & Treat Physics
-  grabbables.forEach((item) => {
-    if (item.userData.grabbedBy) {
-      item.userData.grabbedBy.getWorldPosition(item.position);
-    } else if (item.position.y > item.userData.home.y || item.userData.vel.lengthSq() > 0.002) {
-      item.userData.vel.y -= 9.8 * dt;
-      item.position.addScaledVector(item.userData.vel, dt);
-      if (item.position.y <= item.userData.home.y) {
-        item.position.y = item.userData.home.y;
-        if (Math.abs(item.userData.vel.y) > 1.1) {
-          item.userData.vel.y *= -0.35;
-          item.userData.vel.x *= 0.55;
-          item.userData.vel.z *= 0.55;
-          if (item.userData.type === 'bunny') playSqueak();
-        } else {
-          item.userData.vel.set(0, 0, 0);
-        }
-      }
-    }
-
-const isMovingOrHeld = item.userData.grabbedBy || item.userData.vel.lengthSq() > 0.01;
-    if (isMovingOrHeld && item.userData.type === 'tuna' && item.position.distanceTo(wallace.root.position) < 0.45) {
-      giveTreats();
-      item.position.copy(item.userData.home);
-      item.userData.vel.set(0, 0, 0);
-      item.userData.grabbedBy = null;
-    }
-    if (isMovingOrHeld && item.userData.type === 'cheese' && item.position.distanceTo(auri.root.position) < 0.45) {
-      giveTreats();
-      item.position.copy(item.userData.home);
-      item.userData.vel.set(0, 0, 0);
-      item.userData.grabbedBy = null;
-    }
-  });
-
-  // Personal space separation between Wallace & Auri
-  const betweenDogs = new THREE.Vector3().subVectors(auri.root.position, wallace.root.position);
-  betweenDogs.y = 0;
-  if (betweenDogs.length() < 0.52 && betweenDogs.length() > 0.001) {
-    betweenDogs.normalize().multiplyScalar((0.52 - betweenDogs.length()) * 0.5);
-    auri.root.position.add(betweenDogs);
-    wallace.root.position.sub(betweenDogs);
-  }
-
-  // Update Dogs
-  const ctx = { playerPos, bunnyPos: bunny.position, state, applySitPose };
-  updateWallace(wallace, dt, now, ctx);
-  updateAuri(auri, dt, now, ctx);
-
-  // Update Floating Hearts
-  for (let i = hearts.length - 1; i >= 0; i--) {
-    const h = hearts[i];
-    h.life += dt * 2.2;
-    h.sprite.position.y += 0.35 * dt;
-    h.sprite.position.x += h.vx * dt;
-    h.sprite.material.opacity = Math.max(0, 1 - h.life);
-    if (h.life >= 1) {
-      scene.remove(h.sprite);
-      hearts.splice(i, 1);
-    }
-  }
-
-  renderer.render(scene, camera);
-}
-
-renderer.setAnimationLoop(animate);
