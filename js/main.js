@@ -359,13 +359,14 @@ function animate() {
       }
     }
 
-    if (item.userData.type === 'tuna' && item.position.distanceTo(wallace.root.position) < 0.75) {
+const isMovingOrHeld = item.userData.grabbedBy || item.userData.vel.lengthSq() > 0.01;
+    if (isMovingOrHeld && item.userData.type === 'tuna' && item.position.distanceTo(wallace.root.position) < 0.45) {
       giveTreats();
       item.position.copy(item.userData.home);
       item.userData.vel.set(0, 0, 0);
       item.userData.grabbedBy = null;
     }
-    if (item.userData.type === 'cheese' && item.position.distanceTo(auri.root.position) < 0.75) {
+    if (isMovingOrHeld && item.userData.type === 'cheese' && item.position.distanceTo(auri.root.position) < 0.45) {
       giveTreats();
       item.position.copy(item.userData.home);
       item.userData.vel.set(0, 0, 0);
